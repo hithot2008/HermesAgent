@@ -1939,11 +1939,6 @@ class OwnerCommandMiddleware(InboundMiddleware):
             await next_fn()
             return
 
-        # Group chat: only GROUP_ALLOWLIST commands are handled here
-        if ctx.chat_type == "group" and cmd not in self.GROUP_ALLOWLIST:
-            await next_fn()
-            return
-
         if not self._is_owner(adapter, ctx.push, ctx.from_account):
             logger.info(
                 "[%s] Reject non-owner slash command: chat=%s from=%s cmd=%s",
@@ -1955,9 +1950,21 @@ class OwnerCommandMiddleware(InboundMiddleware):
             ))
             return
 
+        # Group chat: only GROUP_ALLOWLIST commands are allowed
+        if ctx.chat_type == "group" and cmd not in self.GROUP_ALLOWLIST:
+            logger.info(
+                "[%s] Command %s not allowed in group chat: chat=%s from=%s",
+                adapter.name, cmd, ctx.chat_id, ctx.from_account,
+            )
+            adapter._track_task(asyncio.create_task(
+                adapter.send(ctx.chat_id, f"⚠️ {cmd} is not available in group chat"),
+                name=f"yuanbao-group-cmd-denied-{cmd}",
+            ))
+            return
+
         logger.info(
-            "[%s] Owner slash command: chat=%s from=%s cmd=%s",
-            adapter.name, ctx.chat_id, ctx.from_account, cmd,
+            "[%s] Owner slash command: chat=%s from=%s cmd=%s cmd_line=%s",
+            adapter.name, ctx.chat_id, ctx.from_account, cmd, cmd_line,
         )
         ctx.owner_command = cmd
         ctx.raw_text = cmd_line
@@ -2629,7 +2636,7 @@ class DispatchMiddleware(InboundMiddleware):
                         del cache[k]
             await adapter.handle_message(event)
 
-        if ctx.chat_type == "group":
+        if ctx.chat_type == "group" and not ctx.owner_command:
             is_new = _sk not in adapter._group_queues
             queue = adapter._group_queues.setdefault(_sk, asyncio.Queue())
             queue.put_nowait(_dispatch_inbound_event)
