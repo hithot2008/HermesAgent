@@ -14,7 +14,6 @@ def get_env_value(name: str, default=None):
     """
     try:
         from hermes_cli.config import get_env_value as _hermes_get_env_value
-
         value = _hermes_get_env_value(name)
         if value is not None:
             return value
