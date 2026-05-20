@@ -207,14 +207,22 @@ class TestInstallHangupProtection:
         if hasattr(_cfg, "_HERMES_HOME_CACHE"):
             _cfg._HERMES_HOME_CACHE = None  # type: ignore[attr-defined]
 
+        # ``tests/hermes_cli/test_env_loader.py`` intentionally re-imports
+        # ``hermes_cli.main`` to verify startup .env loading.  In full-suite
+        # collection order this module may hold references from the pre-reload
+        # module object while ``sys.modules["hermes_cli.main"]`` points at the
+        # new one.  Use the live module for this class-identity assertion so
+        # the test still verifies that stdio is wrapped by the active CLI code.
+        import hermes_cli.main as main
+
         prev_out, prev_err = sys.stdout, sys.stderr
-        state = _install_hangup_protection(gateway_mode=False)
+        state = main._install_hangup_protection(gateway_mode=False)
 
         try:
             # On Windows (no SIGHUP) we still wrap stdio and create the log.
             assert state["installed"] is True
-            assert isinstance(sys.stdout, _UpdateOutputStream)
-            assert isinstance(sys.stderr, _UpdateOutputStream)
+            assert isinstance(sys.stdout, main._UpdateOutputStream)
+            assert isinstance(sys.stderr, main._UpdateOutputStream)
             assert state["log_file"] is not None
 
             sys.stdout.write("checking mirror\n")
