@@ -606,6 +606,11 @@ class Task:
     # ``kanban.failure_limit`` config, and then to ``DEFAULT_FAILURE_LIMIT``.
     # Name matches the ``--max-retries`` CLI flag on ``kanban create``.
     max_retries: Optional[int] = None
+    # Handoff flag: True if the task was deliberately blocked for handoff
+    # (e.g., awaiting review) rather than a genuine failure. The dispatcher
+    # does NOT increment consecutive_failures or retry tasks blocked with
+    # handoff=1.
+    handoff: int = 0
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Task":
@@ -670,6 +675,7 @@ class Task:
             max_retries=(
                 row["max_retries"] if "max_retries" in keys else None
             ),
+            handoff=row["handoff"] if "handoff" in keys else 0,
         )
 
 
@@ -796,7 +802,13 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- ``max_retries=1`` blocks on the first failure. NULL (the common
     -- case) falls through to the dispatcher-level ``kanban.failure_limit``
     -- config and then ``DEFAULT_FAILURE_LIMIT``.
-    max_retries          INTEGER
+    max_retries          INTEGER,
+    -- Handoff flag: True if the task was deliberately blocked for handoff
+    -- (e.g., awaiting review) rather than a genuine failure. Set when
+    -- workers call kanban_block with handoff=True or with reason patterns
+    -- like "review-required:", "handoff:", etc. The dispatcher does NOT
+    -- increment consecutive_failures or retry tasks blocked with handoff=1.
+    handoff              INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -1075,6 +1087,17 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
         # which is the correct default (they keep the global behaviour
         # they were getting before the column existed).
         _add_column_if_missing(conn, "tasks", "max_retries", "max_retries INTEGER")
+
+    if "handoff" not in cols:
+        # Handoff flag: True if the task was deliberately blocked for handoff
+        # (e.g., awaiting review) rather than a genuine failure. The dispatcher
+        # does NOT increment consecutive_failures or retry tasks blocked with
+        # handoff=1. Existing rows get 0 (no handoff), which is the correct
+        # default (they keep the global behaviour they were getting before
+        # the column existed).
+        _add_column_if_missing(
+            conn, "tasks", "handoff", "handoff INTEGER NOT NULL DEFAULT 0"
+        )
 
     # task_events gained a run_id column; back-fill it as NULL for
     # historical events (they predate runs and can't be attributed).
@@ -2587,6 +2610,7 @@ def block_task(
     *,
     reason: Optional[str] = None,
     expected_run_id: Optional[int] = None,
+    handoff: bool = False,
 ) -> bool:
     """Transition ``running -> blocked``."""
     with write_txn(conn):
@@ -2597,11 +2621,12 @@ def block_task(
                    SET status       = 'blocked',
                        claim_lock   = NULL,
                        claim_expires= NULL,
-                       worker_pid   = NULL
+                       worker_pid   = NULL,
+                       handoff      = ?
                  WHERE id = ?
                    AND status IN ('running', 'ready')
                 """,
-                (task_id,),
+                (1 if handoff else 0, task_id,),
             )
         else:
             cur = conn.execute(
@@ -2610,12 +2635,13 @@ def block_task(
                    SET status       = 'blocked',
                        claim_lock   = NULL,
                        claim_expires= NULL,
-                       worker_pid   = NULL
+                       worker_pid   = NULL,
+                       handoff      = ?
                  WHERE id = ?
                    AND status IN ('running', 'ready')
                    AND current_run_id = ?
                 """,
-                (task_id, int(expected_run_id)),
+                (1 if handoff else 0, task_id, int(expected_run_id)),
             )
         if cur.rowcount != 1:
             return False
@@ -3466,11 +3492,16 @@ def _record_task_failure(
     blocked = False
     with write_txn(conn):
         row = conn.execute(
-            "SELECT consecutive_failures, status, max_retries "
+            "SELECT consecutive_failures, status, max_retries, handoff "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if row is None:
             return False
+        
+        # Skip failure counting for handoff blocks - they're deliberate, not failures
+        if row["handoff"]:
+            return False
+        
         failures = int(row["consecutive_failures"]) + 1
         cur_status = row["status"]
 
