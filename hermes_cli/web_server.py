@@ -194,6 +194,18 @@ def _is_accepted_host(host_header: str, bound_host: str) -> bool:
     if bound_host in {"0.0.0.0", "::"}:
         return True
 
+    # Operator-approved reverse-proxy hosts. This keeps the DNS-rebinding
+    # defence intact for arbitrary hosts while allowing explicit tailnet or
+    # reverse-proxy names such as Tailscale Serve forwarding to 127.0.0.1.
+    extra_hosts_raw = os.environ.get("HERMES_DASHBOARD_ALLOWED_HOSTS", "")
+    extra_hosts = {
+        item.strip().lower().rsplit(":", 1)[0]
+        for item in extra_hosts_raw.split(",")
+        if item.strip()
+    }
+    if host_only in extra_hosts:
+        return True
+
     # Loopback bind: accept the loopback names
     bound_lc = bound_host.lower()
     if bound_lc in _LOOPBACK_HOST_VALUES:

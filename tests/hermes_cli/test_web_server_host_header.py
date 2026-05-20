@@ -83,6 +83,22 @@ class TestHostHeaderValidator:
         assert _is_accepted_host("LOCALHOST", "127.0.0.1")
         assert _is_accepted_host("LocalHost:9119", "127.0.0.1")
 
+    def test_operator_allowed_hosts_accepts_explicit_reverse_proxy(self, monkeypatch):
+        """Operators can explicitly allow trusted reverse-proxy hostnames
+        for loopback-bound dashboards without opening the Host check to
+        arbitrary DNS-rebinding hosts."""
+        from hermes_cli.web_server import _is_accepted_host
+
+        monkeypatch.setenv(
+            "HERMES_DASHBOARD_ALLOWED_HOSTS",
+            "diegos-mac-mini.tail66272a.ts.net, dashboard.internal:443",
+        )
+
+        assert _is_accepted_host("diegos-mac-mini.tail66272a.ts.net", "127.0.0.1")
+        assert _is_accepted_host("diegos-mac-mini.tail66272a.ts.net:8444", "127.0.0.1")
+        assert _is_accepted_host("dashboard.internal:9119", "127.0.0.1")
+        assert not _is_accepted_host("evil.example", "127.0.0.1")
+
 
 class TestHostHeaderMiddleware:
     """End-to-end test via the FastAPI app — verify the middleware
